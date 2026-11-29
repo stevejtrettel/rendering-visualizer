@@ -14,6 +14,8 @@
  *   converged  the same render taken to BAKED_SPP paths per pixel, saved in
  *              this folder as converged.png, so it shows at once.
  *
+ * `?image=converged` in the URL opens on the converged image.
+ *
  * The converged image is made by this page, the same tracer and settings,
  * in bake mode: open demo.html?d=full-render&bake=SPP and wait for
  * window.__baked (a PNG data URL); converged.json records the settings it
@@ -78,7 +80,9 @@ stage.hud.add(caption);
 
 // --- Controls --------------------------------------------------------------
 type Show = 'live' | 'converged';
-const params = { image: 'live' as Show };
+// `?image=converged` opens on the converged image (Steve, 2026-11-05: the
+// converging demo, then the converged answer as its own slide).
+const params = { image: (new URLSearchParams(location.search).get('image') === 'converged' ? 'converged' : 'live') as Show };
 ui.params.add(params, 'image', ['live', 'converged']).onChange(show);
 
 // --- The live render ---------------------------------------------------------

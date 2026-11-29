@@ -52,6 +52,15 @@
  * one before it keeps its result on the screen (its colour, or black if it
  * found no light), so clicking around builds up an image a path at a time
  * (Steve, 2026-10-29). Changing the film resolution clears it.
+ *
+ * `?grid=N` opens at film resolution N (2..64; default 64). `&auto` fills the
+ * film by itself (Steve, 2026-11-05: "do our bouncing to fill in a pixel,
+ * then do another pixel, leaving the first colored, and so on one at a time
+ * till we switch slides"): pixels in a fixed random order, each thrown as if
+ * clicked (a lit path, as above), the next starting when one ends. The
+ * first AUTO_SLOW paths run at full pace, then each faster, down to
+ * AUTO_FLOOR of it (Steve: first few slow, then faster). Once every pixel
+ * is done the finished film holds. A click still throws that pixel next.
  */
 
 import { createStage, createUI, C } from '@';
@@ -99,6 +108,14 @@ const BACK = 1.0; // one returning segment
 const TINT = 0.6; // pause where the colour changes
 const AT_PIXEL = 1.0;
 const HOLD = 3.0;
+// `&auto` (see header).
+const URL_PARAMS = new URLSearchParams(location.search);
+const AUTO = URL_PARAMS.has('auto');
+const GRID = Math.min(64, Math.max(2, Math.round(Number(URL_PARAMS.get('grid')) || 64)));
+const AUTO_SLOW = 3; // paths at full pace
+const AUTO_SPEEDUP = 0.55; // each later path's pace, relative to the one before
+const AUTO_FLOOR = 0.08; // the fastest pace
+const AUTO_HOLD = 1.0; // between one path and the next, at full pace
 
 // --- Stage -----------------------------------------------------------------
 const stage = createStage({ position: [0, 2.8, 15.5], target: [0, 1.5, 1.0], fov: 42 });
@@ -198,7 +215,7 @@ pathGroup.add(cellLine);
 stage.hud.add(insetCell);
 
 // --- Controls --------------------------------------------------------------
-const params = { grid: 64, path: 0 };
+const params = { grid: GRID, path: 0 };
 ui.params.add(params, 'grid', 2, 64, 1).name('film resolution').onChange(search);
 const pathControl = ui.params.add(params, 'path', 0, MAX_CANDIDATES - 1, 1).onChange(() => {
   chosen = null;
@@ -304,8 +321,30 @@ function search(): void {
   pathControl.max(Math.max(0, candidates.length - 1));
   params.path = Math.min(params.path, Math.max(0, candidates.length - 1));
   pathControl.updateDisplay();
+  if (AUTO) {
+    autoOrder = Array.from({ length: res * res }, (_, i) => i).sort((a, b) => hash01(a, res, 11) - hash01(b, res, 11));
+    autoThrown = 0;
+    autoNext();
+    return;
+  }
   build();
 }
+
+// --- `&auto`: the film fills itself, a path at a time -----------------------
+let autoOrder: number[] = [];
+let autoThrown = 0;
+/** Throw the next pixel not yet done; false once every pixel is. */
+function autoNext(): boolean {
+  const res = params.grid;
+  const done = (i: number) => painted.has(i) || (built !== null && i === built.cand.y * res + built.cand.x);
+  const i = autoOrder.find((j) => !done(j));
+  if (i === undefined) return false;
+  chosen = pathFromPixel(i % res, Math.floor(i / res));
+  build();
+  return true;
+}
+/** How fast the k-th thrown path runs (1 = full pace). */
+const autoPace = (k: number) => (k < AUTO_SLOW ? 1 : Math.max(AUTO_FLOOR, AUTO_SPEEDUP ** (k - AUTO_SLOW + 1)));
 
 // --- The figure ------------------------------------------------------------
 interface Built {
@@ -324,6 +363,8 @@ interface Built {
   backStart: number[];
   pixelAt: number;
   end: number;
+  /** Its timeline's speed: every interval above is scaled by this. */
+  pace: number;
 }
 let built: Built | null = null;
 let inset: FilmPanel | null = null;
@@ -394,27 +435,28 @@ function build(): void {
     pathGroup.add(dot);
   }
 
-  // Timeline.
+  // Timeline, at this path's pace (1 except under &auto).
+  const pace = AUTO ? autoPace(autoThrown++) : 1;
   const outStart: number[] = [0];
   let t = 0;
   for (let k = 1; k <= n; k++) {
     outStart[k] = t;
-    t += GROW + (k < n ? AT_VERTEX : 0);
+    t += pace * (GROW + (k < n ? AT_VERTEX : 0));
   }
   const hitAt = t;
   const backStart: number[] = [];
   if (lit) {
-    t += AT_LIGHT;
+    t += pace * AT_LIGHT;
     for (let k = n; k >= 1; k--) {
       backStart[k] = t;
-      t += BACK + (k > 1 ? TINT : 0);
+      t += pace * (BACK + (k > 1 ? TINT : 0));
     }
   } else {
     for (let k = 1; k <= n; k++) backStart[k] = Infinity; // nothing comes back
   }
   const pixelAt = t;
-  const end = pixelAt + AT_PIXEL + HOLD;
-  built = { cand, lit, pts, segColor, out, back, dots, outStart, hitAt, backStart, pixelAt, end };
+  const end = pixelAt + pace * (AT_PIXEL + (AUTO ? AUTO_HOLD : HOLD));
+  built = { cand, lit, pts, segColor, out, back, dots, outStart, hitAt, backStart, pixelAt, end, pace };
 
   setPolyline(cellLine, cellOnPlane(desc.camera, PLANE_DISTANCE, res, cand.x, cand.y));
 
@@ -457,26 +499,29 @@ const clamp01 = (u: number) => Math.min(1, Math.max(0, u));
 
 stage.frame((t) => {
   if (!built) return;
-  const { pts, out, back, dots, outStart, hitAt, backStart, pixelAt } = built;
+  // &auto: one path ends, the next pixel's begins (or, all done, the film holds).
+  if (AUTO && t >= built.end && autoNext()) return;
+  const { pts, out, back, dots, outStart, hitAt, backStart, pixelAt, pace } = built;
+  const [grow, atLight, backSeg, atPixel] = [GROW * pace, AT_LIGHT * pace, BACK * pace, AT_PIXEL * pace];
   const n = out.length;
   sceneLabel.position.set(...toHud(sceneTop), 0);
 
   // Outgoing: segment k grows from vertex k-1 to vertex k.
   for (let k = 1; k <= n; k++) {
-    const u = ease(clamp01((t - outStart[k]!) / GROW));
+    const u = ease(clamp01((t - outStart[k]!) / grow));
     out[k - 1]!.visible = u > 0;
     if (u > 0) setPolyline(out[k - 1]!, [pts[k - 1]!, pts[k - 1]!.clone().lerp(pts[k]!, u)]);
     dots[k - 1]!.visible = u >= 1;
   }
 
   // The hit: the lamp's outline swells for a moment.
-  const pulse = built.lit && t >= hitAt && t < hitAt + AT_LIGHT ? Math.sin((Math.PI * (t - hitAt)) / AT_LIGHT) : 0;
+  const pulse = built.lit && t >= hitAt && t < hitAt + atLight ? Math.sin((Math.PI * (t - hitAt)) / atLight) : 0;
   lamp.material.linewidth = 4 + 8 * pulse;
 
   // Returning: segment k fills with its colour from vertex k back to k-1,
   // and the dot it arrives at takes the new colour.
   for (let k = n; k >= 1; k--) {
-    const u = ease(clamp01((t - backStart[k]!) / BACK));
+    const u = ease(clamp01((t - backStart[k]!) / backSeg));
     back[k - 1]!.visible = u > 0;
     if (u > 0) {
       const front = pts[k]!.clone().lerp(pts[k - 1]!, u);
@@ -497,7 +542,7 @@ stage.frame((t) => {
     built.lit && t >= hitAt ? built.segColor[n]! : new THREE.Color(DARK),
   );
 
-  paintInset(t >= pixelAt + AT_PIXEL * 0.5);
+  paintInset(t >= pixelAt + atPixel * 0.5);
 
   // A counter, not narration: the slide and the speaker carry the story.
   let k = 1;
@@ -540,5 +585,6 @@ canvas.addEventListener('pointermove', (e) => {
   canvas.style.cursor = cellUnder(e) ? 'pointer' : '';
 });
 
+if (AUTO) stage.loop = false; // the sequence moves itself on; the last path holds
 stage.start();
 search();
