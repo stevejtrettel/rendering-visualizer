@@ -27,7 +27,7 @@ export interface EstimatorSpec {
 }
 
 export const ESTIMATOR_LABEL: Record<EstimatorName, string> = {
-  plain: 'plain',
+  plain: 'path tracing',
   aim: 'aim at light',
   nee: 'NEE',
   bdpt: 'BDPT',
